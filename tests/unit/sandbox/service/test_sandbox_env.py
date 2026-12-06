@@ -1,5 +1,6 @@
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 
 from rock.admin.proto.request import SandboxCommand, SandboxCreateBashSessionRequest
@@ -82,3 +83,27 @@ async def test_send_request_redacts_environment_in_logs(service):
         )
 
     log_info.assert_any_call("json_data: %s", {"command": "pwd", "env": "<redacted>"})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command_timeout", [2, 3600, None])
+async def test_execute_read_budget_leaves_time_for_command_result(service, command_timeout):
+    requests = []
+
+    async def handle(request):
+        requests.append(request)
+        return httpx.Response(200, json={"stdout": "finished", "exit_code": 7})
+
+    service._send_request = SandboxProxyService._send_request.__get__(service)
+    service._api_url = MagicMock(return_value="http://rocklet")
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(handle),
+        timeout=httpx.Timeout(read=180, connect=2, write=3, pool=4),
+    ) as service._rpc_client:
+        result = await service.execute(
+            SandboxCommand(sandbox_id="sandbox-123", command="example", timeout=command_timeout)
+        )
+
+    assert result.exit_code == 7
+    deadlines = requests[0].extensions["timeout"]
+    assert deadlines == {"read": 3605 if command_timeout == 3600 else 180, "connect": 2, "write": 3, "pool": 4}

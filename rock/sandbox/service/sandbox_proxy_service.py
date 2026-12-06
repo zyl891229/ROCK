@@ -1,5 +1,6 @@
 import asyncio  # noqa: I001
 import json
+import math
 import os
 from typing import NoReturn
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -63,6 +64,8 @@ from rock.sandbox import __version__ as gateway_version
 from rock.utils import EAGLE_EYE_TRACE_ID, trace_id_ctx_var
 
 logger = init_logger(__name__)
+
+EXECUTE_RESPONSE_GRACE_SECONDS = 5
 
 
 class SandboxProxyService:
@@ -428,6 +431,7 @@ class SandboxProxyService:
             None,
             "POST",
             propagate_rocklet_errors=propagate_rocklet_errors,
+            command_timeout=command.timeout,
         )
         return CommandResponse(**response)
 
@@ -901,6 +905,7 @@ class SandboxProxyService:
         method: str,
         *,
         propagate_rocklet_errors: bool = False,
+        command_timeout: float | None = None,
     ):
         host_ip = sandbox_status_dict.get("host_ip")
         service_status = ServiceStatus.from_dict(sandbox_status_dict)
@@ -913,6 +918,17 @@ class SandboxProxyService:
         logged_json_data = {**json_data, "env": "<redacted>"} if json_data and "env" in json_data else json_data
         logger.info("json_data: %s", logged_json_data)
 
+        request_options = {}
+        if command_timeout is not None and math.isfinite(command_timeout):
+            default_timeout = self._rpc_client.timeout
+            if default_timeout.read is not None:
+                request_options["timeout"] = httpx.Timeout(
+                    connect=default_timeout.connect,
+                    read=max(default_timeout.read, command_timeout + EXECUTE_RESPONSE_GRACE_SECONDS),
+                    write=default_timeout.write,
+                    pool=default_timeout.pool,
+                )
+
         # Make request
         try:
             response = await self._rpc_client.request(
@@ -922,6 +938,7 @@ class SandboxProxyService:
                 json=json_data if json_data else None,
                 data=data if data else None,
                 files=files if files else None,
+                **request_options,
             )
             if response.status_code == 511:
                 rocklet_exception = response.json()["rockletexception"]

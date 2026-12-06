@@ -72,6 +72,10 @@ async def log_requests_and_responses(request: Request, call_next):
 
 @app.middleware("http")
 async def timeout_middleware(request: Request, call_next):
+    if request.method == "POST" and request.url.path == "/execute":
+        # Rocklet.execute enforces the command's timeout on the subprocess itself.
+        # Returning a gateway timeout here would leave the executor thread running.
+        return await call_next(request)
     try:
         return await asyncio.wait_for(call_next(request), timeout=REQUEST_TIMEOUT_SECONDS)
     except asyncio.TimeoutError:
